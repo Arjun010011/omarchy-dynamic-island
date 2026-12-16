@@ -9,6 +9,7 @@ import Quickshell.Services.Mpris
 import Quickshell.Services.Pipewire
 import Quickshell.Services.UPower
 import qs.Commons
+import qs.Commons as Commons
 import "views"
 import "sources"
 import "IslandModel.js" as Model
@@ -96,33 +97,33 @@ Item {
 
   FileView {
     id: themeColorsFile
-    path: Color.currentThemePath + "/colors.toml"
+    path: Commons.Color.currentThemePath + "/colors.toml"
     onLoaded: root.themeColors = Model.parseColors(text())
   }
 
   Connections {
-    target: Color
+    target: Commons.Color
     function onBackgroundChanged() { themeColorsFile.reload() }
     function onAccentChanged() { themeColorsFile.reload() }
   }
 
-  readonly property color surface: blackBackground ? "#000000" : Color.background
-  readonly property color fg: blackBackground ? "#f5f5f7" : Color.foreground
+  readonly property color surface: blackBackground ? "#000000" : Commons.Color.background
+  readonly property color fg: blackBackground ? "#f5f5f7" : Commons.Color.foreground
   readonly property color fgDim: Util.alpha(fg, 0.6)
-  readonly property color accentColor: Color.accent
-  readonly property color urgentColor: Color.urgent
-  readonly property color greenColor: themeColors.color2 || Color.accent
-  readonly property color orangeColor: themeColors.color3 || Color.urgent
-  readonly property color outline: blackBackground ? "transparent" : Util.alpha(Color.foreground, 0.1)
+  readonly property color accentColor: Commons.Color.accent
+  readonly property color urgentColor: Commons.Color.urgent
+  readonly property color greenColor: themeColors.color2 || Commons.Color.accent
+  readonly property color orangeColor: themeColors.color3 || Commons.Color.urgent
+  readonly property color outline: blackBackground ? "transparent" : Util.alpha(Commons.Color.foreground, 0.1)
   // Obsidian body: lit a touch from above, deepening toward the lip, with a
   // hairline rim. All derived from the theme, all vector (stays crisp).
-  readonly property color surfaceTop: Qt.tint(surface, Util.alpha(Color.foreground, blackBackground ? 0.05 : 0.055))
+  readonly property color surfaceTop: Qt.tint(surface, Util.alpha(Commons.Color.foreground, blackBackground ? 0.05 : 0.055))
   readonly property color surfaceBottom: blackBackground ? "#000000" : Qt.darker(surface, 1.28)
   function bodyAt(t) {
     var a = surfaceTop, b = surfaceBottom
     return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1)
   }
-  readonly property color rim: Util.alpha(Color.foreground, blackBackground ? 0.08 : 0.1)
+  readonly property color rim: Util.alpha(Commons.Color.foreground, blackBackground ? 0.08 : 0.1)
   // Numbers, time and icons in the theme's (Nerd) monospace; words in iA
   // Writer Quattro, which Omarchy ships and which sits well beside a mono.
   // "textFont": "theme" keeps everything in the theme font.
