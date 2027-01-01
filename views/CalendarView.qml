@@ -136,17 +136,31 @@ Item {
           readonly property bool inMonth: date.getMonth() === view.monthIndex
           readonly property bool isToday: Model.dayKey(time) === Model.dayKey(Date.now())
           readonly property bool isSelected: time === view.selected
-          readonly property bool busy: !!view.days[Model.dayKey(time)]
+          readonly property var events: view.days[Model.dayKey(time)]
+          readonly property bool busy: !!events
+          // How much of an eight-hour day is booked: 0 to 1.
+          readonly property real load: busy ? Model.dayLoad(events, time) : 0
 
           width: island.s(32)
           height: island.s(26)
+
+          // The more of the day is booked, the darker it is.
+          Rectangle {
+            visible: cell.load > 0 && !cell.isToday
+            anchors.centerIn: parent
+            width: island.s(24)
+            height: width
+            radius: width / 2
+            color: Util.alpha("#000000", Model.loadShade(cell.load, Model.isLightColor(String(island.surface))))
+            opacity: cell.inMonth ? 1 : 0.4
+          }
 
           Rectangle {
             anchors.centerIn: parent
             width: island.s(24)
             height: width
             radius: width / 2
-            color: cell.isToday ? island.accentColor
+            color: cell.isToday ? Qt.tint(island.accentColor, Util.alpha("#000000", 0.3 * cell.load))
               : (dayMouse.containsMouse ? Util.alpha(island.fg, 0.1) : "transparent")
             border.width: cell.isSelected && !cell.isToday ? Math.max(1, island.s(1.5)) : 0
             border.color: island.accentColor
@@ -225,6 +239,9 @@ Item {
       IconButton {
         id: addButton
         anchors.right: parent.right
+        // The cog and the way out to the side panel have the island's
+        // corner; this sits beside them.
+        anchors.rightMargin: island.s(56)
         anchors.verticalCenter: parent.verticalCenter
         glyph: view.adding ? "󰅖" : "󰐕"
         glyphSize: island.f(13)

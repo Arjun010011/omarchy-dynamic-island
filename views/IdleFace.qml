@@ -2,8 +2,9 @@ import QtQuick
 import qs.Commons
 
 // What the resting island shows (the "idleFace" setting):
-//   ticker - a glance that flips through the time, date, battery, next
-//            meeting, today's festival and silenced state (default);
+//   ticker - glances it flips through, whichever the "idleShow" setting
+//            picks: the time, date, waiting notifications, snoozed or
+//            active, the mode, battery, next meeting (default);
 //   clock  - just the time;
 //   lens   - a camera lens, like the hardware island;
 //   none   - the plain pill.
@@ -19,6 +20,8 @@ Item {
     visible: face.mode === "ticker" || face.mode === "clock"
     text: face.item ? face.item.text : ""
     color: face.item && face.item.color ? face.item.color : Util.alpha(island.fg, 0.9)
+    tail: face.item && face.item.tail ? face.item.tail : ""
+    tailColor: face.item && face.item.tailColor ? face.item.tailColor : color
     fontFamily: island.fontFamily
     pixelSize: island.f(12)
   }

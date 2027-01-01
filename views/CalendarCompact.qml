@@ -52,6 +52,8 @@ Item {
     fadeColor: island.surface
     fadeTop: island.bodyAt(0.25)
     fadeBottom: island.bodyAt(0.75)
-    fadeWidth: island.s(10)
+    // The fades paint the body's own color over the text's ends, which only
+    // works on a solid body; a see-through one just clips.
+    fadeWidth: island.translucent ? 0 : island.s(10)
   }
 }

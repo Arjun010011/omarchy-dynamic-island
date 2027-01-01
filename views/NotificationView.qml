@@ -6,7 +6,8 @@ import "../IslandModel.js" as Model
 // with the sender's action buttons along the bottom when it has any.
 //
 // Click invokes it (default action, or focus the app); right or middle
-// click dismisses it. Hovering holds it open.
+// click dismisses it. Hovering holds it open. With previews hidden
+// ("previews"), a banner says which app it is from and nothing more.
 Item {
   id: view
 
@@ -14,8 +15,10 @@ Item {
   readonly property var entry: island.notification
   // The live object, when there is one, so replaces_id updates show up.
   readonly property var live: entry && entry.ref ? entry.ref : null
-  readonly property string summary: live ? Model.plainText(live.summary) : (entry ? entry.summary : "")
-  readonly property string body: live ? Model.plainText(live.body) : (entry ? entry.body : "")
+  readonly property bool hidden: island.previewsHidden
+  readonly property string summary: hidden ? "New notification"
+    : (live ? Model.plainText(live.summary) : (entry ? entry.summary : ""))
+  readonly property string body: hidden ? "" : (live ? Model.plainText(live.body) : (entry ? entry.body : ""))
   readonly property var actions: entry ? entry.actions : []
   readonly property color tone: entry && entry.critical ? island.urgentColor : island.accentColor
   readonly property int pad: island.s(16)

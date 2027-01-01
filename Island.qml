@@ -35,19 +35,67 @@ Item {
   // Settings: this plugin's entry in ~/.config/omarchy/shell.json plugins[]
   // ------------------------------------------------------------------
   property var settings: ({})
+  // Changes made in the island's own settings panel apply at once and are
+  // written to shell.json a moment later; until the file comes back with
+  // them they are read from here, so a slider never lags behind the pointer.
+  property var pendingSettings: ({})
 
   function setting(key, fallback) {
+    if (pendingSettings[key] !== undefined) return pendingSettings[key]
     var v = settings ? settings[key] : undefined
     return v === undefined || v === null ? fallback : v
   }
 
+  function changeSetting(key, value) {
+    var next = {}
+    for (var k in pendingSettings) next[k] = pendingSettings[k]
+    next[key] = value
+    pendingSettings = next
+    settingsSave.restart()
+  }
+
+  // Drop the pending changes shell.json now agrees with.
+  function settlePending() {
+    var next = {}
+    for (var k in pendingSettings)
+      if (JSON.stringify(settings[k]) !== JSON.stringify(pendingSettings[k])) next[k] = pendingSettings[k]
+    pendingSettings = next
+  }
+
+  Timer {
+    id: settingsSave
+    interval: 220
+    onTriggered: root.saveSettings(root.pendingSettings)
+  }
+
   readonly property bool notch: setting("style", "notch") !== "island"
-  readonly property bool blackBackground: setting("background", "theme") === "black"
+  // How wide the notch's shoulders sweep into the top edge (0 to 100).
+  readonly property real flare: Math.max(0, Math.min(100, Number(setting("flare", 60)) || 0))
+  readonly property string backgroundSetting: String(setting("background", "theme"))
+  readonly property bool blackBackground: backgroundSetting === "black"
+  // A body color of the user's own ("#rrggbb"), or "" to follow the theme.
+  readonly property string pickedBody: Model.pickedColor(backgroundSetting)
+  readonly property bool ownBody: blackBackground || pickedBody !== ""
+  readonly property bool lightBody: pickedBody !== "" && Model.isLightColor(pickedBody)
+  readonly property string pickedAccent: Model.pickedColor(setting("accent", "theme"))
+  // See-through body: 1 is solid. Text and controls stay fully opaque.
+  readonly property real bodyAlpha: Model.bodyAlpha(setting("opacity", 100))
+  readonly property bool translucent: bodyAlpha < 0.995
+  readonly property bool blurBehind: translucent && setting("blur", true) !== false
+  readonly property bool shadowEnabled: setting("shadow", true) !== false
   readonly property bool idleHidden: setting("idle", "pill") === "hidden"
   readonly property real scaleFactor: Math.max(0.6, Math.min(2, Number(setting("scale", 1)) || 1))
   readonly property int topMargin: notch ? 0 : s(Number(setting("topMargin", 6)))
   readonly property bool reserveSpace: setting("reserveSpace", true) !== false
   readonly property string monitorSetting: String(setting("monitor", "primary"))
+  // Where the island sits across the screen, as the fraction of the screen
+  // width its center is at. Dragging the island sideways moves it and saves
+  // the new place; the dragged value holds until shell.json comes back with
+  // it, so the island never flicks to the old place in between.
+  readonly property real savedPosition: Model.positionFraction(setting("position", "center"))
+  property real dragPosition: -1
+  readonly property real islandPosition: dragPosition >= 0 ? dragPosition : savedPosition
+  onSettingsChanged: if (!slide.active) dragPosition = -1
   readonly property bool expandOnHover: setting("expandOnHover", false) === true
   readonly property string clockFormat: String(setting("clockFormat", "h:mm AP"))
   readonly property bool showVolume: setting("volume", true) !== false
@@ -80,6 +128,7 @@ Item {
     onLoaded: {
       var cfg = Model.parseConfig(text())
       root.settings = Model.entryFor(cfg, root.pluginId)
+      root.settlePending()
       root.disabledPlugins = Array.isArray(cfg.disabledPlugins) ? cfg.disabledPlugins : []
       root.configLoaded = true
     }
@@ -107,23 +156,27 @@ Item {
     function onAccentChanged() { themeColorsFile.reload() }
   }
 
-  readonly property color surface: blackBackground ? "#000000" : Commons.Color.background
-  readonly property color fg: blackBackground ? "#f5f5f7" : Commons.Color.foreground
+  readonly property color surface: blackBackground ? "#000000" : (pickedBody !== "" ? pickedBody : Commons.Color.background)
+  readonly property color fg: lightBody ? "#1d1d1f" : (ownBody ? "#f5f5f7" : Commons.Color.foreground)
   readonly property color fgDim: Util.alpha(fg, 0.6)
-  readonly property color accentColor: Commons.Color.accent
+  readonly property color accentColor: pickedAccent !== "" ? pickedAccent : Commons.Color.accent
   readonly property color urgentColor: Commons.Color.urgent
   readonly property color greenColor: themeColors.color2 || Commons.Color.accent
   readonly property color orangeColor: themeColors.color3 || Commons.Color.urgent
-  readonly property color outline: blackBackground ? "transparent" : Util.alpha(Commons.Color.foreground, 0.1)
+  readonly property color outline: blackBackground ? "transparent" : Util.alpha(fg, 0.1)
   // Obsidian body: lit a touch from above, deepening toward the lip, with a
   // hairline rim. All derived from the theme, all vector (stays crisp).
-  readonly property color surfaceTop: Qt.tint(surface, Util.alpha(Commons.Color.foreground, blackBackground ? 0.05 : 0.055))
-  readonly property color surfaceBottom: blackBackground ? "#000000" : Qt.darker(surface, 1.28)
+  readonly property color surfaceTop: Qt.tint(surface, Util.alpha(fg, blackBackground ? 0.05 : 0.055))
+  readonly property color surfaceBottom: blackBackground ? "#000000" : Qt.darker(surface, lightBody ? 1.07 : 1.28)
+  // What the body is actually painted with: the same shading, let through
+  // by the opacity setting.
+  readonly property color bodyTop: Util.alpha(surfaceTop, bodyAlpha)
+  readonly property color bodyBottom: Util.alpha(surfaceBottom, bodyAlpha)
   function bodyAt(t) {
     var a = surfaceTop, b = surfaceBottom
     return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1)
   }
-  readonly property color rim: Util.alpha(Commons.Color.foreground, blackBackground ? 0.08 : 0.1)
+  readonly property color rim: Util.alpha(fg, lightBody ? 0.16 : (blackBackground ? 0.08 : (translucent ? 0.16 : 0.1)))
   // Numbers, time and icons in the theme's (Nerd) monospace; words in iA
   // Writer Quattro, which Omarchy ships and which sits well beside a mono.
   // "textFont": "theme" keeps everything in the theme font.
@@ -143,7 +196,79 @@ Item {
   // so a view is never drawn cut off by a shape still growing towards it.
   readonly property bool shapeSettled: Math.abs(stage.w - s(viewSize.w)) < s(18)
     && Math.abs(stage.h - s(viewSize.h)) < s(12)
-  function showing(name) { return view === name && shapeSettled }
+  function showing(name) { return view === name && shapeSettled && !slim }
+
+  // A view already up can stay up while the shape only has to come in
+  // around it (a row cleared from the inbox): nothing of it is cut off, and
+  // a blink there would hide the row turning to dust.
+  readonly property bool shapeRoomy: stage.w > s(viewSize.w) - s(18) && stage.h > s(viewSize.h) - s(12)
+  property string heldView: ""
+  onShapeSettledChanged: if (shapeSettled) heldView = view
+  onViewChanged: {
+    heldView = ""
+    Qt.callLater(function() { if (root.shapeSettled) root.heldView = root.view })
+  }
+  readonly property bool shapeHeld: shapeSettled
+    || (view === "inbox-expanded" && heldView === view && shapeRoomy)
+  function holding(name) { return view === name && !slim && shapeHeld }
+
+  // ------------------------------------------------------------------
+  // Shape settings: how round the corners are, how thick the resting
+  // island is, and whether it moves like a liquid.
+  // ------------------------------------------------------------------
+  readonly property real roundness: {
+    var n = Number(setting("corners", 50))
+    return isFinite(n) ? Math.max(0, Math.min(100, n)) : 50
+  }
+  // The cards inside the island and the side panel follow the same dial.
+  readonly property real innerRadius: s(10 * Model.innerRadius(11, roundness)) / 10
+  // "thin" and "hairline": the resting island is a line of light, and
+  // thickens into the pill as the pointer comes near. Not around a real
+  // camera cutout, which it could not hide.
+  readonly property string thickness: {
+    var t = String(setting("thickness", "regular"))
+    return Model.thinHeight(t) > 0 && !(notchSize.w > 0) ? t : "regular"
+  }
+  readonly property bool thin: thickness !== "regular"
+  // How wide the collapsed island is ("collapsedWidth"). A real camera
+  // cutout decides that by itself.
+  readonly property real restWidth: notchSize.w > 0 ? 0 : Model.restWidth(setting("collapsedWidth", undefined))
+  // The pointer is on the island or in the strip around it (held a moment
+  // after it leaves, so brushing past the edge does not make it flutter).
+  property bool near: false
+  readonly property bool nearNow: thin && (sensorHover.hovered || islandHover.hovered)
+  onNearNowChanged: {
+    if (nearNow) { nearLinger.stop(); near = true }
+    else nearLinger.restart()
+  }
+  onThinChanged: if (!thin) near = false
+  Timer { id: nearLinger; interval: 550; onTriggered: root.near = false }
+  readonly property bool slim: Model.isSlim(view, thickness, near || userExpanded)
+  readonly property bool liquid: setting("liquid", true) !== false && Style.duration(100) > 0
+
+  // A flash of the island's light: a notification arrived that shows no
+  // banner (the "banners" setting is "flash").
+  property real flashLevel: 0
+  property color flashTone: accentColor
+  function flash(urgent) {
+    flashTone = urgent ? urgentColor : accentColor
+    edgeSweep++
+    flashAnim.restart()
+  }
+  SequentialAnimation {
+    id: flashAnim
+    loops: 3
+    NumberAnimation { target: root; property: "flashLevel"; to: 1; duration: 150; easing.type: Easing.OutCubic }
+    NumberAnimation { target: root; property: "flashLevel"; to: 0; duration: 430; easing.type: Easing.InOutSine }
+  }
+
+  // The mode you are in (work, personal, play), if any.
+  readonly property string mode: notifications.mode
+  readonly property var modeInfo: Model.modeInfo(mode)
+  readonly property var modeMuted: notifications.modeMuted
+  function setMode(name) { notifications.setMode(name) }
+  function muteInMode(app) { notifications.muteInMode(mode, app, true) }
+  function unmuteInMode(name, app) { notifications.muteInMode(name, app, false) }
   function f(px) { return Math.max(6, Math.round(px * Style.fontScale * scaleFactor)) }
 
   // Nothing announces itself for the first moments after (re)load, so the
@@ -215,7 +340,7 @@ Item {
   Timer {
     interval: 500
     repeat: true
-    running: root.hasMedia && root.view === "media-expanded"
+    running: root.hasMedia && (root.view === "media-expanded" || root.sideOut)
     triggeredOnStart: true
     onTriggered: {
       if (root.demoMedia) {
@@ -481,6 +606,7 @@ Item {
     syncTakeovers()
     fillDefaultSettings()
     syncKeybind()
+    syncBlur(false)
   }
 
   function syncTakeovers() {
@@ -541,6 +667,44 @@ Item {
     var changes = {}
     for (var i = 0; i < missing.length; i++) changes[missing[i]] = Model.defaultSettings[missing[i]]
     saveSettings(changes)
+  }
+
+  // ------------------------------------------------------------------
+  // Frosted glass: with a see-through body ("opacity" under 100, "blur" on)
+  // Hyprland blurs what is behind the island. The rule lives only in the
+  // running compositor, nothing is written to the Hyprland config: it is
+  // made once, switched on and off with the settings, and made again after
+  // Hyprland reloads its config, which forgets it. Only pixels more solid
+  // than the body's faintest setting are blurred behind, so the soft shadow
+  // and the empty strip around the island stay clear.
+  // ------------------------------------------------------------------
+  function syncBlur(forget) {
+    if (!configLoaded) return
+    Quickshell.execDetached(["hyprctl", "eval",
+      (forget ? "_G.dynamic_island_glass = nil\n_G.dynamic_island_side = nil\n_G.dynamic_island_blur = nil\n" : "") +
+      // The side panel slides in by itself: Hyprland leaves its layer be.
+      "if not _G.dynamic_island_side then\n" +
+      "  _G.dynamic_island_side = hl.layer_rule({ match = { namespace = '^dynamic-island-side$' }, no_anim = true, animation = 'none' })\n" +
+      "end\n" +
+      // An earlier version's rule, which knew the island only.
+      "if _G.dynamic_island_blur then _G.dynamic_island_blur:set_enabled(false); _G.dynamic_island_blur = nil end\n" +
+      "local on = " + (blurBehind ? "true" : "false") + "\n" +
+      "if not _G.dynamic_island_glass then\n" +
+      "  if not on then return end\n" +
+      "  _G.dynamic_island_glass = hl.layer_rule({ match = { namespace = '^dynamic-island(-side)?$' }, blur = true, ignore_alpha = 0.28 })\n" +
+      "end\n" +
+      "_G.dynamic_island_glass:set_enabled(on)"])
+  }
+
+  onBlurBehindChanged: syncBlur(false)
+
+  Timer { id: blurResync; interval: 500; onTriggered: root.syncBlur(true) }
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (event && String(event.name) === "configreloaded") blurResync.restart()
+    }
   }
 
   // ------------------------------------------------------------------
@@ -646,10 +810,48 @@ Item {
     active: root.notificationsReady
   }
 
+  // Omarchy's reminders, asked for only while the side panel is out.
+  Reminders {
+    id: reminderSource
+    active: root.sideOut
+  }
+  readonly property var reminders: reminderSource.list
+  function refreshReminders() { reminderSource.refresh() }
+
   readonly property var notification: notifications.current
   readonly property int notificationsPending: notifications.pending
   readonly property var inbox: notifications.inbox
   readonly property bool showInbox: setting("inbox", true) !== false
+  // The inbox as rows: apps with several notifications waiting are stacked
+  // until opened.
+  readonly property bool groupNotifications: setting("groupNotifications", true) !== false
+  property var inboxExpanded: ({})
+  readonly property var inboxRows: Model.inboxRows(inbox, groupNotifications, inboxExpanded)
+
+  function toggleGroup(app) {
+    var next = {}
+    var open = Object.keys(inboxExpanded)
+    for (var i = 0; i < open.length; i++) next[open[i]] = true
+    if (Object.prototype.hasOwnProperty.call(next, app)) delete next[app]
+    else next[app] = true
+    inboxExpanded = next
+  }
+
+  // Do Not Disturb and muted apps, for the inbox header and the settings.
+  readonly property bool doNotDisturb: notifications.doNotDisturb
+  readonly property string dndMode: notifications.dndMode
+  readonly property double dndUntil: notifications.dndUntil
+  readonly property var mutedApps: notifications.muted
+  function setDnd(mode) { notifications.setDndMode(mode) }
+  function muteApp(app, mode) { notifications.mute(app, mode) }
+  function unmuteApp(app) { notifications.unmute(app) }
+  function notificationDismissApp(app) {
+    notifications.dismissApp(app)
+    if (inboxOpen && inbox.length === 0) collapse()
+  }
+  // Banners keep what they say to themselves while the screen is shared.
+  readonly property bool previewsHidden: Model.previewsHidden(
+    Model.previewsSetting(String(setting("previews", "always")), mode), recordingActivity)
 
   function notificationOpen(key) {
     notifications.open(key)
@@ -660,6 +862,17 @@ Item {
     notifications.dismiss(key)
     if (inboxOpen && inbox.length === 0) collapse()
   }
+  // Put aside for a while ("snoozeMinutes"), then back in the list.
+  readonly property var snoozed: notifications.snoozed
+  function notificationSnooze(key) {
+    notifications.snooze(key, setting("snoozeMinutes", 60))
+    if (inboxOpen && inbox.length === 0) collapse()
+  }
+  function notificationSnoozeApp(app) {
+    notifications.snoozeApp(app, setting("snoozeMinutes", 60))
+    if (inboxOpen && inbox.length === 0) collapse()
+  }
+  function wakeSnoozed() { notifications.wakeSnoozed(true) }
 
   function notificationAction(key, id) { notifications.invokeAction(key, id) }
 
@@ -672,6 +885,7 @@ Item {
   // notification-history keybind).
   function openInbox() {
     hud = null
+    settingsOpen = false
     inboxOpen = true
     userExpanded = true
     if (!hovered) {
@@ -732,6 +946,7 @@ Item {
 
   function openCalendar() {
     hud = null
+    settingsOpen = false
     inboxOpen = false
     outputsOpen = false
     calendarOpen = true
@@ -895,26 +1110,43 @@ Item {
     precision: SystemClock.Minutes
   }
 
+  // What the pill may show: the "idleShow" setting.
+  readonly property var idleShow: Model.idleShow(setting("idleShow", undefined), idleFace)
+  readonly property var alertCounts: Model.alertCounts(inbox)
+
+  function toneColor(tone) {
+    if (tone === "accent") return accentColor
+    if (tone === "orange") return orangeColor
+    if (tone === "urgent") return urgentColor
+    if (tone === "green") return greenColor
+    if (tone === "dim") return fgDim
+    return ""
+  }
+
   readonly property var idleItems: {
-    var items = []
+    var now = idleClock.date.getTime()
     var ampm = clockFormat.indexOf("AP") !== -1
     // Qt only gives 12-hour "h" when AM/PM is in the same format, so format
     // with it and drop the suffix: "10:57", not "22:57".
     var time = ampm ? Qt.formatDateTime(idleClock.date, "h:mm AP").replace(/\s*[AaPp][Mm]$/, "")
                     : Qt.formatDateTime(idleClock.date, "HH:mm")
-    items.push({ key: "time", text: time })
-    if (idleFace === "clock") return items
-    items.push({ key: "date", text: Qt.formatDateTime(idleClock.date, "ddd d") })
-    if (hasBattery)
-      items.push({ key: "battery", text: Model.batteryIcon(batteryLevel, charging) + " " + Model.percentText(batteryLevel),
-                   color: charging ? greenColor : (batteryLevel <= 0.2 ? urgentColor : "") })
     var next = calendar.next
-    if (next && next.start - idleClock.date.getTime() < 12 * 3600000 && next.start > idleClock.date.getTime())
-      items.push({ key: "event", text: "󰃭 " + Model.untilText(next.start, idleClock.date.getTime()), color: accentColor })
     var festivals = calendar.todayAllDay
-    if (festivals.length > 0) items.push({ key: "festival", text: "✦ " + festivals[0], color: orangeColor })
-    if (notifications.doNotDisturb) items.push({ key: "dnd", text: "󰂛 Silenced", color: orangeColor })
-    return items
+    var items = Model.idleItems(idleShow, {
+      time: time,
+      date: Qt.formatDateTime(idleClock.date, "ddd d"),
+      battery: hasBattery ? { text: Model.batteryIcon(batteryLevel, charging) + " " + Model.percentText(batteryLevel),
+                              tone: charging ? "green" : (batteryLevel <= 0.2 ? "urgent" : "") } : null,
+      event: next && next.start - now < 12 * 3600000 && next.start > now ? Model.untilText(next.start, now) : "",
+      festival: festivals.length > 0 ? festivals[0] : "",
+      alerts: alertCounts,
+      snoozed: notifications.doNotDisturb,
+      mode: modeInfo
+    })
+    return items.map(function(item) {
+      return { key: item.key, text: item.text, color: item.color || toneColor(item.tone),
+               tail: item.tail || "", tailColor: toneColor(item.tailTone) }
+    })
   }
 
   property int idleIndex: 0
@@ -925,7 +1157,7 @@ Item {
   Timer {
     interval: 5000
     repeat: true
-    running: root.idleFace === "ticker" && (root.view === "idle" || root.view === "idle-hover") && root.idleItems.length > 1
+    running: (root.view === "idle" || root.view === "idle-hover") && !root.slim && root.idleItems.length > 1
     onTriggered: root.idleIndex = (root.idleIndex + 1) % root.idleItems.length
   }
 
@@ -934,7 +1166,7 @@ Item {
     font.family: root.fontFamily
     font.pixelSize: root.f(12)
     font.bold: true
-    text: root.idleItem ? root.idleItem.text : ""
+    text: root.idleItem ? root.idleItem.text + (root.idleItem.tail ? "   " + root.idleItem.tail : "") : ""
   }
 
   // ------------------------------------------------------------------
@@ -965,9 +1197,11 @@ Item {
     if (v === "calendar")
       return { tone: accentColor, level: 0.85, pulse: true, period: 2400 }
     if (v === "inbox")
-      return { tone: accentColor, level: 0.6 }
+      return { tone: alertCounts.urgent > 0 ? urgentColor : accentColor, level: slim ? 0.9 : 0.6,
+               pulse: slim, period: 2600 }
     if (v === "idle" || v === "idle-hover")
-      return { tone: accentColor, level: v === "idle-hover" ? 0.6 : 0.32 }
+      return { tone: notifications.doNotDisturb && slim ? orangeColor : accentColor,
+               level: v === "idle-hover" ? 0.6 : (slim ? 0.5 : 0.32) }
     return { tone: accentColor, level: 0.2 }
   }
   property int edgeSweep: 0
@@ -1003,14 +1237,80 @@ Item {
 
   property bool userExpanded: false
   property bool inboxOpen: false
+  // The settings panel: the cog in an opened island's corner slides whatever
+  // was showing out to the left and the panel in from the right.
+  property bool settingsOpen: false
+  // Just closed: the view coming back slides in from the left.
+  property bool settingsLeaving: false
+  Timer { id: settingsLeave; interval: 700; onTriggered: root.settingsLeaving = false }
+
+  function openSettings() {
+    hud = null
+    settingsLeave.stop()
+    settingsLeaving = false
+    settingsOpen = true
+    userExpanded = true
+    if (!hovered) {
+      collapseTimer.interval = 15000
+      collapseTimer.restart()
+    }
+  }
+
+  function closeSettings() {
+    if (!settingsOpen) return
+    settingsOpen = false
+    settingsLeaving = true
+    settingsLeave.restart()
+  }
+
+  function toggleSettings() {
+    if (settingsOpen) closeSettings()
+    else openSettings()
+  }
+  // ---- side panel: the island popped out and docked on the right edge.
+  // It stays where it is put (the choice is saved), so it is a setting.
+  // Docked, it is either out (showing, with the windows making room for it)
+  // or tucked away at the screen edge, where the pointer brings it back.
+  readonly property bool sideOpen: setting("sideOpen", false) === true
+  readonly property bool sideTucked: setting("sideTucked", false) === true
+  readonly property string sideState: Model.sideState(sideOpen, sideTucked)
+  readonly property bool sideOut: sideState === "out"
+  readonly property bool sideEdge: setting("sideEdge", true) !== false
+  readonly property int sideWidth: Model.sideWidth(setting("sideWidth", undefined))
+  readonly property bool sidePush: setting("sidePush", true) !== false
+  readonly property string sideClock: Model.clockFace(setting("sideClock", "modern"))
+  readonly property bool sideSeconds: setting("sideSeconds", true) !== false
+  readonly property bool sideCalendar: setting("sideCalendar", true) !== false
+  readonly property bool sideGame: setting("sideGame", true) !== false
+
+  // open | hide | close | toggle | dock (see Model.sideNext).
+  function sideDo(action) {
+    var next = Model.sideNext(sideOpen, sideTucked, action)
+    if (next.state === "out" && !sideOut) collapse()
+    if (next.open !== sideOpen) changeSetting("sideOpen", next.open)
+    if (next.tucked !== sideTucked) changeSetting("sideTucked", next.tucked)
+  }
+  function openSide() { sideDo("open") }
+  function tuckSide() { sideDo("hide") }
+  function closeSide() { sideDo("close") }
+  function toggleSide() { sideDo("toggle") }
+
   // Which activity an opened island is about (the bubble's, when the
   // bubble was clicked).
   property string openFocus: ""
   property var hud: null
   readonly property bool hovered: islandHover.hovered
+  // A control in the settings panel is being dragged: hold the island open
+  // even if the pointer strays off it.
+  property bool adjusting: false
+  onAdjustingChanged: if (!adjusting && !hovered && userExpanded) {
+    collapseTimer.interval = 1400
+    collapseTimer.restart()
+  }
 
   readonly property string view: Model.viewFor({
     userExpanded: userExpanded,
+    settingsOpen: settingsOpen,
     inboxOpen: inboxOpen,
     outputsOpen: outputsOpen,
     calendarOpen: calendarOpen,
@@ -1024,19 +1324,27 @@ Item {
     idleHidden: idleHidden,
     hovered: hovered
   })
-  readonly property var viewCounts: ({ inbox: inbox.length, outputs: audioOutputs.length })
-  readonly property var viewSize: {
-    var v = Model.sizeFor(view, viewCounts, notchSize)
+  // How tall the settings page showing wants the panel (SettingsView says).
+  property real settingsHeight: 0
+  readonly property var viewCounts: ({
+    inbox: inbox.length,
+    inboxHeight: Model.inboxListHeight(inboxRows),
+    outputs: audioOutputs.length,
+    settingsHeight: settingsHeight
+  })
+  // The view's size at full thickness, and what it is drawn at: a line
+  // while the island is thin and the pointer is elsewhere.
+  readonly property var viewSize: Model.restingSize(fullSize, view, thickness, near || userExpanded, restWidth)
+  readonly property var fullSize: {
     // The resting pill grows to fit what the ticker is showing, so the
     // island breathes a little as the glances change.
-    if ((view === "idle" || view === "idle-hover") && (idleFace === "ticker" || idleFace === "clock")) {
-      var unit = Style.spacing.scale * scaleFactor
-      var needed = Math.ceil(idleMetrics.advanceWidth / unit) + 44 + (view === "idle-hover" ? 12 : 0)
-      return { w: Math.min(260, Math.max(v.w, needed)), h: v.h, r: v.r }
-    }
-    return v
+    var unit = Style.spacing.scale * scaleFactor
+    var text = idleFace === "ticker" || idleFace === "clock" ? idleMetrics.advanceWidth / unit : 0
+    return Model.collapsedSize(Model.sizeFor(view, viewCounts, notchSize), view, restWidth, text)
   }
-  function slotSize(name) { return Model.sizeFor(name, viewCounts, notchSize) }
+  function slotSize(name) {
+    return Model.collapsedSize(Model.sizeFor(name, viewCounts, notchSize), name, restWidth, 0)
+  }
   readonly property bool showBubble: secondary !== "" && !userExpanded && hud === null
 
   function showHud(next) {
@@ -1059,6 +1367,8 @@ Item {
 
   function collapse() {
     userExpanded = false
+    settingsOpen = false
+    settingsLeaving = false
     inboxOpen = false
     outputsOpen = false
     calendarOpen = false
@@ -1076,7 +1386,7 @@ Item {
   Timer {
     id: collapseTimer
     interval: 500
-    onTriggered: if (!root.hovered && !root.calendarTyping) root.collapse()
+    onTriggered: if (!root.hovered && !root.calendarTyping && !root.adjusting) root.collapse()
   }
 
   Timer {
@@ -1092,7 +1402,8 @@ Item {
     } else {
       hoverExpandTimer.stop()
       if (userExpanded) {
-        collapseTimer.interval = 500
+        // Settings are easy to slip off while reaching for a control.
+        collapseTimer.interval = settingsOpen ? 1400 : 500
         collapseTimer.restart()
       }
     }
@@ -1164,7 +1475,10 @@ Item {
     // current wallpaper stands in for album art.
     var art = demoCoverReady ? demoCoverPath : Quickshell.env("HOME") + "/.local/state/omarchy/current/background"
     var media = { playing: true, title: "Midnight City", artist: "M83", art: "file://" + art, length: 243 }
-    if (kind === "off") {
+    if (kind === "reminders") {
+      reminderSource.showSample(true)
+    } else if (kind === "off") {
+      reminderSource.showSample(false)
       demo = null; hud = null; collapse(); recordingProbe.running = true; cameraProbe.running = true
       clocks.cancelTimer(); clocks.resetStopwatch(); activitySource.end("demo", ""); calendarSource.refresh()
     } else if (kind === "media") {
@@ -1183,6 +1497,8 @@ Item {
       demo = { media: media, recording: true }; recordingElapsed = 42; mediaPosition = 71; expand()
     } else if (kind === "idle-expanded") {
       demo = { media: null, recording: false, mic: false }; expand()
+    } else if (kind === "settings") {
+      openSettings()
     } else if (kind === "volume" || kind.indexOf("volume:") === 0) {
       var vol = kind.indexOf(":") > 0 ? Math.max(0, Math.min(100, parseInt(kind.split(":")[1], 10) || 0)) / 100 : 0.62
       showHud({ layout: "progress", icon: Model.volumeIcon(vol, false), value: vol, valueText: Math.round(vol * 100) + "%", color: fg, duration: 1600 })
@@ -1202,9 +1518,10 @@ Item {
       })
     } else if (kind === "inbox") {
       var samples = [
-        { app: "Slack", appIcon: "slack", summary: "Design review", body: "Can you share the island screenshots?" },
+        { app: "Slack", appIcon: "slack", summary: "Standup", body: "Moved to 10:30 today" },
         { app: "Chromium", appIcon: "chromium", summary: "GitHub", body: "Pull request #42 was merged" },
-        { app: "omarchy-update", glyph: "󰚰", summary: "Update available", body: "Omarchy 4.0.5 is ready to install" }
+        { app: "omarchy-update", glyph: "󰚰", summary: "Update available", body: "Omarchy 4.0.5 is ready to install" },
+        { app: "Slack", appIcon: "slack", summary: "Design review", body: "Can you share the island screenshots?" }
       ]
       for (var i = 0; i < samples.length; i++) {
         notifications.inject(samples[i])
@@ -1246,6 +1563,17 @@ Item {
     })
   }
 
+  // Park the island somewhere along the top of the screen and remember it.
+  function setPosition(fraction) {
+    var value = Model.positionSetting(fraction)
+    if (value === setting("position", "center")) {
+      dragPosition = -1
+      return
+    }
+    dragPosition = Model.positionFraction(value)
+    saveSettings({ position: value })
+  }
+
   IpcHandler {
     target: "dynamic-island"
 
@@ -1258,8 +1586,35 @@ Item {
       root.setReserveSpace(next)
       return next ? "on" : "off"
     }
+    // left | center | right, or 0-100: how far across the screen it sits.
+    function position(where: string): string {
+      var fraction = Model.parsePosition(where)
+      if (fraction === null) return "usage: position left|center|right|0-100"
+      root.setPosition(fraction)
+      return String(Model.positionSetting(fraction))
+    }
     function collapse(): string { root.collapse(); return "ok" }
     function toggle(): string { root.toggleExpanded(); return "ok" }
+    // The settings panel (also behind the cog of an opened island).
+    function settings(): string { root.openSettings(); return "ok" }
+    // The side panel: open it, hide it at the screen edge, or close
+    // (undock) it; toggle goes between out and hidden. Says where it is
+    // left: out | tucked | off.
+    function side(action: string): string {
+      var a = String(action || "toggle")
+      if (Model.sideActions.indexOf(a) === -1) return "usage: side toggle|open|hide|close"
+      root.sideDo(a)
+      return root.sideState
+    }
+    // Change one setting, as the panel does: `value` is read as JSON when
+    // it is JSON (true, 85, "island") and as plain text otherwise.
+    function set(key: string, value: string): string {
+      if (!Model.isSetting(key)) return "unknown setting: " + key
+      var v
+      try { v = JSON.parse(value) } catch (e) { v = value }
+      root.changeSetting(key, v)
+      return "ok"
+    }
     function toast(title: string, body: string, icon: string, color: string): string {
       root.toast({ title: title, body: body, icon: icon, color: color })
       return "ok"
@@ -1304,6 +1659,25 @@ Item {
         primary: root.primary,
         secondary: root.secondary,
         expanded: root.userExpanded,
+        settings: root.settingsOpen,
+        side: { state: root.sideState, open: root.sideOpen, tucked: root.sideTucked, edge: root.sideEdge,
+                width: root.sideWidth, push: root.sidePush, clock: root.sideClock,
+                seconds: root.sideSeconds, calendar: root.sideCalendar, game: root.sideGame,
+                reminders: reminderSource.count,
+                top: Math.round(sideDock.islandReach), shown: Math.round(sideDock.shown * 100) / 100 },
+        style: root.notch ? "notch" : "island",
+        opacity: Math.round(root.bodyAlpha * 100),
+        corners: root.roundness,
+        thickness: root.thickness,
+        collapsedWidth: root.restWidth,
+        size: { w: root.viewSize.w, h: root.viewSize.h },
+        slim: root.slim,
+        near: root.near,
+        mode: root.mode,
+        flashing: flashAnim.running,
+        previewsHidden: root.previewsHidden,
+        lastDelivery: notifications.lastDelivery,
+        pill: root.idleItems.map(function(item) { return item.text + (item.tail ? " " + item.tail : "") }),
         hud: root.hud ? root.hud.layout : null,
         media: { has: root.hasMedia, playing: root.mediaPlaying, title: root.mediaTitle },
         recording: root.recordingActivity,
@@ -1328,9 +1702,13 @@ Item {
           omarchyDisabled: root.omarchyNotificationsOff,
           showing: root.notification ? root.notification.summary : null,
           pending: root.notificationsPending,
+          snoozed: notifications.snoozed.length,
           inbox: root.inbox.length,
-          dnd: notifications.doNotDisturb
+          dnd: notifications.doNotDisturb,
+          dndMode: notifications.dndMode,
+          muted: Object.keys(notifications.muted)
         },
+        position: Model.positionSetting(root.islandPosition),
         screen: win.screen ? win.screen.name : null
       })
     }
@@ -1352,6 +1730,19 @@ Item {
     for (var i = 0; i < screens.length; i++)
       if (screens[i].name === wanted) return screens[i]
     return screens[0]
+  }
+
+  SideDock {
+    id: sideDock
+    island: root
+    screen: root.targetScreen
+    ready: screenRecovery.ready
+    // The island's body, in the dock's own coordinates: both hang under
+    // the bar, and the dock also under the strip the island reserves.
+    islandReach: {
+      if (island.x + island.width < stage.width - sideDock.reach - root.s(8)) return 0
+      return island.y + island.height - (root.reserveSpace ? win.exclusiveZone : 0)
+    }
   }
 
   PanelWindow {
@@ -1378,7 +1769,7 @@ Item {
     // takes focus from the app you're in.
     WlrLayershell.keyboardFocus: root.calendarTyping ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     exclusionMode: root.reserveSpace ? ExclusionMode.Normal : ExclusionMode.Ignore
-    exclusiveZone: root.reserveSpace ? root.s(32) + root.topMargin : 0
+    exclusiveZone: root.reserveSpace ? root.s(root.thin ? Model.thinHeight(root.thickness) : 32) + root.topMargin : 0
 
     // Esc always hands the keyboard back, wherever focus is inside.
     Shortcut {
@@ -1390,6 +1781,7 @@ Item {
     mask: Region {
       item: island
       Region { item: bubble; intersection: Intersection.Combine }
+      Region { item: sensor; intersection: Intersection.Combine }
     }
 
     Item {
@@ -1400,85 +1792,190 @@ Item {
       // little overshoot, which is most of what makes it feel like iOS.
       property real w: root.s(root.viewSize.w)
       property real h: root.s(root.viewSize.h)
-      property real r: root.s(root.viewSize.r)
+      property real r: root.s(100 * Model.cornerRadius(root.viewSize.r, root.viewSize.h, root.roundness)) / 100
 
       Behavior on w { SpringAnimation { spring: 3.4; damping: 0.28; mass: 1.0; epsilon: 0.25 } }
       Behavior on h { SpringAnimation { spring: 3.4; damping: 0.32; mass: 1.0; epsilon: 0.25 } }
       Behavior on r { SpringAnimation { spring: 3.4; damping: 0.32; mass: 1.0; epsilon: 0.25 } }
 
-      readonly property real earSize: root.s(9)
+      // One scaled pixel, for the outline's own measurements.
+      readonly property real unit: root.s(100) / 100
+      // The notch's shoulders: the sweeps that carry the top edge down into
+      // the body. None in the floating style.
+      readonly property var ear: root.notch ? Model.shoulder(root.flare, island.height, unit) : ({ w: 0, h: 0 })
+      // Clear of the screen edge: room for a shoulder, or a small gap.
+      readonly property real edgeMargin: root.notch ? ear.w : root.s(8)
+      // Parked against a side of the screen, the island settles into that
+      // corner (0 free, 1 settled): it lies flush with the screen edge and
+      // sweeps into it. The notch gives up its shoulder on that side; the
+      // floating island becomes a tab growing out of the edge.
+      property real dockLeft: place <= 0.0005 ? 1 : 0
+      property real dockRight: place >= 0.9995 ? 1 : 0
+      // Those sweeps, for the floating island (the notch uses its shoulders).
+      readonly property var sweep: Model.shoulder(Math.max(root.flare, 50), island.height, unit)
 
-      // Notch style: the body and its two concave "ears" (the fillets that
-      // blend it into the screen edge) are one continuous outline, so there
-      // is no seam where separate pieces would meet. Every coordinate is on
-      // the device pixel grid, so the edges stay crisp at 1.25x/1.5x.
+      // Liquid: `trail` is a sprung copy of where the island has been put,
+      // so while it is slid the body leans back from the motion, then
+      // swings past and settles.
+      readonly property real lead: place * width
+      property real trail: lead
+      Behavior on trail {
+        enabled: root.liquid && root.configLoaded
+        SpringAnimation { spring: 4.6; damping: 0.15; mass: 1.0; epsilon: 0.05 }
+      }
+      readonly property real lean: root.liquid ? Model.leanFor(trail, lead, root.s(8)) : 0
+
+      // Thin: the strip around the resting island that counts as near it.
+      // It is the full-thickness pill's own footprint and a little more, so
+      // nothing is taken from the windows below that the pill would not
+      // take anyway. Coming into it thickens the island; a click in it is a
+      // click on the island.
+      Item {
+        id: sensor
+        readonly property bool live: root.thin && !root.userExpanded && Model.thinViews.indexOf(root.view) !== -1
+        readonly property real span: root.s(root.fullSize.w) + root.s(28)
+        x: live ? Model.islandLeft(stage.width, span, stage.place, 0, 0) : 0
+        width: live ? span : 0
+        height: live ? island.y + root.s(root.fullSize.h) + root.s(12) : 0
+
+        HoverHandler { id: sensorHover }
+        MouseArea {
+          anchors.fill: parent
+          acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+          onClicked: function(mouse) { root.islandClicked(mouse.button) }
+        }
+      }
+      Behavior on dockLeft {
+        enabled: root.configLoaded
+        NumberAnimation { duration: Style.duration(240); easing.type: Easing.OutCubic }
+      }
+      Behavior on dockRight {
+        enabled: root.configLoaded
+        NumberAnimation { duration: Style.duration(240); easing.type: Easing.OutCubic }
+      }
+
+      // The island's place across the screen. It follows the pointer while
+      // being dragged and glides there when the position changes any other
+      // way (IPC, an edit to shell.json), but not on the first load.
+      property real place: root.islandPosition
+      Behavior on place {
+        enabled: root.configLoaded && !slide.active
+        NumberAnimation { duration: Style.duration(260); easing.type: Easing.OutCubic }
+      }
+
+      // What falls on the desktop under the island: one soft shadow, so the
+      // body reads as a thing above the windows whatever is behind it.
+      Rectangle {
+        id: shadow
+        visible: root.shadowEnabled && island.width > 4 && island.opacity > 0
+        x: island.x + root.s(8)
+        y: island.y + root.s(10)
+        width: Math.max(0, island.width - root.s(16))
+        height: Math.max(0, island.height - root.s(6))
+        radius: island.radius
+        color: "#000000"
+        // Fainter under a see-through body, which it would otherwise darken
+        // (and so that Hyprland's blur stops at the body's edge).
+        opacity: root.translucent ? 0.26 : (root.lightBody ? 0.22 : 0.42)
+
+        layer.enabled: visible
+        layer.effect: MultiEffect {
+          blurEnabled: true
+          blur: 1.0
+          blurMax: 40
+          autoPaddingEnabled: true
+        }
+      }
+
+      // Notch style: the body and its shoulders (the sweeps that blend it
+      // into the edge above) are one continuous outline, so there is no seam
+      // where separate pieces would meet. IslandModel.js draws the outline;
+      // every corner eases into its turn instead of starting abruptly.
       Shape {
         id: notchShape
-        visible: root.notch && island.width > stage.earSize * 2
+        visible: root.notch && island.width > 4
         anchors.fill: parent
         preferredRendererType: Shape.CurveRenderer
 
-        readonly property real e: stage.earSize
-        readonly property real x0: island.x
-        readonly property real x1: island.x + island.width
-        readonly property real h: island.height
-        readonly property real r: Math.max(0, Math.min(island.radius, h - e, island.width / 2))
+        readonly property var outline: Model.notchOutline({
+          x0: island.x, x1: island.x + island.width, h: island.height, r: island.radius,
+          ear: stage.ear, dockLeft: stage.dockLeft, dockRight: stage.dockRight, lean: stage.lean
+        })
 
         ShapePath {
           strokeColor: "transparent"
           fillGradient: LinearGradient {
-            x1: 0; y1: 0; x2: 0; y2: notchShape.h
-            GradientStop { position: 0; color: root.surfaceTop }
-            GradientStop { position: 1; color: root.surfaceBottom }
+            x1: 0; y1: 0; x2: 0; y2: Math.max(1, island.height)
+            GradientStop { position: 0; color: root.bodyTop }
+            GradientStop { position: 1; color: root.bodyBottom }
           }
-          startX: notchShape.x0 - notchShape.e; startY: 0
-          PathArc { x: notchShape.x0; y: notchShape.e; radiusX: notchShape.e; radiusY: notchShape.e; direction: PathArc.Clockwise }
-          PathLine { x: notchShape.x0; y: notchShape.h - notchShape.r }
-          PathArc { x: notchShape.x0 + notchShape.r; y: notchShape.h; radiusX: notchShape.r; radiusY: notchShape.r; direction: PathArc.Counterclockwise }
-          PathLine { x: notchShape.x1 - notchShape.r; y: notchShape.h }
-          PathArc { x: notchShape.x1; y: notchShape.h - notchShape.r; radiusX: notchShape.r; radiusY: notchShape.r; direction: PathArc.Counterclockwise }
-          PathLine { x: notchShape.x1; y: notchShape.e }
-          PathArc { x: notchShape.x1 + notchShape.e; y: 0; radiusX: notchShape.e; radiusY: notchShape.e; direction: PathArc.Clockwise }
-          PathLine { x: notchShape.x0 - notchShape.e; y: 0 }
+          PathSvg { path: notchShape.outline.fill }
         }
 
-        // Rim: the sides and lip catch a hairline of light; the top edge is
-        // the screen edge, so it stays open.
+        // Rim: the sides and lip catch a hairline of light; the edges the
+        // island hangs from stay open.
         ShapePath {
           fillColor: "transparent"
           strokeColor: root.rim
           strokeWidth: 1
-          startX: notchShape.x0 - notchShape.e; startY: 0
-          PathArc { x: notchShape.x0; y: notchShape.e; radiusX: notchShape.e; radiusY: notchShape.e; direction: PathArc.Clockwise }
-          PathLine { x: notchShape.x0; y: notchShape.h - notchShape.r }
-          PathArc { x: notchShape.x0 + notchShape.r; y: notchShape.h; radiusX: notchShape.r; radiusY: notchShape.r; direction: PathArc.Counterclockwise }
-          PathLine { x: notchShape.x1 - notchShape.r; y: notchShape.h }
-          PathArc { x: notchShape.x1; y: notchShape.h - notchShape.r; radiusX: notchShape.r; radiusY: notchShape.r; direction: PathArc.Counterclockwise }
-          PathLine { x: notchShape.x1; y: notchShape.e }
-          PathArc { x: notchShape.x1 + notchShape.e; y: 0; radiusX: notchShape.e; radiusY: notchShape.e; direction: PathArc.Clockwise }
+          PathSvg { path: notchShape.outline.rim }
         }
       }
 
-      // Floating style: the same body as a capsule, rim all the way round.
+      // Floating style: the same body as a capsule, rim all the way round;
+      // against a side of the screen it grows out of that edge instead.
       Shape {
         id: capsule
         visible: !root.notch && island.width > 4
         anchors.fill: parent
         preferredRendererType: Shape.CurveRenderer
 
+        // Half a pixel in, so the rim is a crisp line; not on a side that
+        // lies on the screen edge.
+        readonly property real inL: 0.5 * (1 - stage.dockLeft)
+        readonly property real inR: 0.5 * (1 - stage.dockRight)
+        readonly property var outline: Model.capsuleShape(
+          island.x + inL, island.y + 0.5,
+          Math.max(0, island.width - inL - inR), Math.max(0, island.height - 1),
+          Math.max(0, island.radius - 0.5),
+          { lean: stage.lean, dockLeft: stage.dockLeft, dockRight: stage.dockRight,
+            sweep: stage.sweep, rise: island.y })
+
         ShapePath {
+          strokeColor: "transparent"
+          fillGradient: LinearGradient {
+            x1: 0; y1: island.y; x2: 0; y2: island.y + Math.max(1, island.height)
+            GradientStop { position: 0; color: root.bodyTop }
+            GradientStop { position: 1; color: root.bodyBottom }
+          }
+          PathSvg { path: capsule.outline.fill }
+        }
+
+        ShapePath {
+          fillColor: "transparent"
           strokeColor: root.rim
           strokeWidth: 1
-          fillGradient: LinearGradient {
-            x1: 0; y1: island.y; x2: 0; y2: island.y + island.height
-            GradientStop { position: 0; color: root.surfaceTop }
-            GradientStop { position: 1; color: root.surfaceBottom }
-          }
-          PathRectangle {
-            x: island.x + 0.5; y: island.y + 0.5
-            width: Math.max(0, island.width - 1); height: Math.max(0, island.height - 1)
-            radius: Math.max(0, island.radius - 0.5)
-          }
+          PathSvg { path: capsule.outline.rim }
+        }
+      }
+
+      // The flash: the island's light spills out around it for a moment.
+      Rectangle {
+        x: island.x - root.s(6)
+        y: island.y - root.s(2)
+        width: island.width + root.s(12)
+        height: island.height + root.s(8)
+        radius: height / 2
+        color: root.flashTone
+        opacity: root.flashLevel * 0.75
+        visible: opacity > 0.01
+
+        layer.enabled: visible
+        layer.effect: MultiEffect {
+          blurEnabled: true
+          blur: 1.0
+          blurMax: 32
+          autoPaddingEnabled: true
         }
       }
 
@@ -1524,7 +2021,9 @@ Item {
 
         // Snapped to device pixels: at fractional scaling an edge between
         // pixels is drawn as a soft, lighter line.
-        x: root.snap((stage.width - width) / 2)
+        x: root.snap(Model.islandLeft(stage.width, width, stage.place,
+                                      stage.edgeMargin * (1 - stage.dockLeft),
+                                      stage.edgeMargin * (1 - stage.dockRight)))
         y: root.snap(root.topMargin)
         width: root.snap(Math.max(0, stage.w))
         height: root.snap(Math.max(0, stage.h))
@@ -1533,7 +2032,7 @@ Item {
         color: "transparent"
         clip: true
         opacity: width < 4 ? 0 : 1
-        scale: islandPress.pressed ? 0.965 : 1
+        scale: islandPress.pressed || slide.active ? 0.965 : 1
         transformOrigin: Item.Top
 
         Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
@@ -1541,10 +2040,29 @@ Item {
 
         HoverHandler { id: islandHover }
 
+        // Grab it anywhere and slide it along the top of the screen.
+        SlideHandler {
+          id: slide
+          // The settings panel has sliders of its own to drag.
+          enabled: !root.settingsOpen
+          center: island.x + island.width / 2
+          onMoved: function(center) {
+            root.dragPosition = Model.slidePosition(center, stage.width, island.width,
+                                                    stage.edgeMargin, root.s(16))
+          }
+          onDropped: if (root.dragPosition >= 0) root.setPosition(root.dragPosition)
+        }
+
         Item {
           id: content
           // ViewSlots read this to put themselves on the pixel grid.
           readonly property real dpr: root.dpr
+          // And this: where a view rests while it is not the one showing.
+          // Opening the settings sends the others off to the left.
+          readonly property real slideOut: root.settingsOpen || root.settingsLeaving ? -root.s(72) : 0
+          // A hanging body leans from its top edge: what is in it goes
+          // along with its middle.
+          x: root.notch ? stage.lean * (1 - stage.dockLeft) * (1 - stage.dockRight) / 2 : 0
           width: island.width
           height: island.height
 
@@ -1558,14 +2076,16 @@ Item {
           }
 
           // Status light along the lip, kept clear of the rounded corners.
+          // A thin island is all light: the line fills it.
           EdgeLight {
-            readonly property real inset: Math.min(island.radius, island.height / 2) * 0.85 + root.s(6)
+            readonly property real inset: root.slim ? Math.max(root.s(5), island.height / 2)
+                                                    : Math.min(island.radius, island.height / 2) * 0.85 + root.s(6)
             x: root.snap(inset)
             width: Math.max(0, island.width - inset * 2)
-            height: Math.max(2, root.snap(root.s(2)))
-            y: root.snap(island.height - height - root.s(2))
-            tone: root.edgeState.tone
-            level: root.edgeState.level
+            height: Math.max(2, root.snap(root.slim ? island.height * 0.5 : root.s(2)))
+            y: root.slim ? root.snap((island.height - height) / 2) : root.snap(island.height - height - root.s(2))
+            tone: root.flashLevel > 0.01 ? root.flashTone : root.edgeState.tone
+            level: Math.max(root.edgeState.level, root.flashLevel)
             progress: root.edgeState.progress === undefined ? -1 : root.edgeState.progress
             pulse: root.edgeState.pulse === true
             pulsePeriod: root.edgeState.period || 1400
@@ -1575,7 +2095,7 @@ Item {
           // The resting face follows the island's own size (it never waits
           // for the shape to settle, since the shape resizes to fit it).
           ViewSlot {
-            active: root.view === "idle" || root.view === "idle-hover"
+            active: (root.view === "idle" || root.view === "idle-hover") && !root.slim
             width: island.width; height: island.height
             IdleFace { anchors.fill: parent; island: root }
           }
@@ -1659,9 +2179,11 @@ Item {
           }
 
           ViewSlot {
-            active: root.showing("inbox-expanded")
+            active: root.holding("inbox-expanded")
+            // Its header stays where it is while the shape shortens under it.
+            hang: true
             width: root.s(root.slotSize("inbox-expanded").w); height: root.s(root.slotSize("inbox-expanded").h)
-            InboxView { anchors.fill: parent; island: root }
+            InboxView { anchors.fill: parent; island: root; cogRoom: root.s(13 + 26 + 4 + 26 + 6) }
           }
 
           ViewSlot {
@@ -1717,6 +2239,60 @@ Item {
             width: root.s(root.slotSize("idle-expanded").w); height: root.s(root.slotSize("idle-expanded").h)
             IdleExpanded { anchors.fill: parent; island: root }
           }
+
+          ViewSlot {
+            active: root.showing("settings")
+            shift: root.s(72)
+            width: root.s(root.slotSize("settings").w); height: root.s(root.slotSize("settings").h)
+            SettingsView { anchors.fill: parent; island: root }
+          }
+
+          // The cog, in the corner of every opened island: into the settings
+          // and, from there, back out.
+          IconButton {
+            id: cog
+            // Waits for the island to finish opening, but stays put while
+            // the panel and the view behind it trade places.
+            readonly property bool shown: root.userExpanded && Model.cogViews.indexOf(root.view) !== -1
+              && (root.shapeHeld || root.settingsOpen || root.settingsLeaving)
+            x: root.snap(island.width - width - root.s(13))
+            y: root.snap(root.s(11))
+            implicitWidth: root.s(26)
+            glyph: "󰒓"
+            glyphSize: root.f(14)
+            color: root.settingsOpen ? root.accentColor : root.fg
+            fontFamily: root.fontFamily
+            held: root.settingsOpen
+            opacity: shown ? (hovered || root.settingsOpen ? 1 : 0.5) : 0
+            visible: opacity > 0.01
+            enabled: shown
+            rotation: root.settingsOpen ? 90 : 0
+            onClicked: root.toggleSettings()
+
+            Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+            Behavior on rotation { NumberAnimation { duration: Style.duration(260); easing.type: Easing.OutCubic } }
+          }
+
+          // Beside it, the way out: pop the island out into the side panel
+          // docked on the right edge of the screen (and back again).
+          IconButton {
+            readonly property bool shown: root.userExpanded && !root.settingsOpen && !root.settingsLeaving
+              && Model.dockViews.indexOf(root.view) !== -1 && root.shapeHeld
+            x: root.snap(cog.x - width - root.s(4))
+            y: cog.y
+            implicitWidth: root.s(26)
+            glyph: "󱂫"
+            glyphSize: root.f(14)
+            color: root.sideOut ? root.accentColor : root.fg
+            fontFamily: root.fontFamily
+            held: root.sideOut
+            opacity: shown ? (hovered || root.sideOut ? 1 : 0.5) : 0
+            visible: opacity > 0.01
+            enabled: shown
+            onClicked: root.sideDo("dock")
+
+            Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+          }
         }
       }
 
@@ -1725,16 +2301,20 @@ Item {
         id: bubble
 
         readonly property real d: root.s(32)
-        readonly property real restX: island.x + island.width + root.s(8)
+        // On the side facing the middle of the screen, so it never runs off
+        // the edge an island parked to the right sits against.
+        readonly property bool leftSide: stage.place > 0.5
+        readonly property real restX: leftSide ? island.x - root.s(8) - d
+                                               : island.x + island.width + root.s(8)
 
         width: d
         height: d
         radius: d / 2
         y: root.notch ? root.s(4) : root.topMargin
-        x: root.showBubble ? restX : island.x + island.width - d
+        x: root.showBubble ? restX : (leftSide ? island.x : island.x + island.width - d)
         gradient: Gradient {
-          GradientStop { position: 0; color: root.surfaceTop }
-          GradientStop { position: 1; color: root.surfaceBottom }
+          GradientStop { position: 0; color: root.bodyTop }
+          GradientStop { position: 1; color: root.bodyBottom }
         }
         border.width: 1
         border.color: root.rim

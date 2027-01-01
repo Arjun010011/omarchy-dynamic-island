@@ -302,6 +302,12 @@ Item {
       "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "END:VEVENT",
       "BEGIN:VEVENT", "SUMMARY:Lunch with Priya", "DTSTART:" + stamp(at(1, 13, 0)), "DTEND:" + stamp(at(1, 14, 0)), "END:VEVENT",
       "BEGIN:VEVENT", "SUMMARY:Omarchy release", "DTSTART;VALUE=DATE:" + stamp(at(4, 0, 0)).substring(0, 8), "END:VEVENT",
+      // Days booked by the hour, to see them darken: two, four, six, and a full eight.
+      "BEGIN:VEVENT", "SUMMARY:Customer calls", "DTSTART:" + stamp(at(2, 9, 0)), "DTEND:" + stamp(at(2, 11, 0)), "END:VEVENT",
+      "BEGIN:VEVENT", "SUMMARY:Roadmap workshop", "DTSTART:" + stamp(at(3, 13, 0)), "DTEND:" + stamp(at(3, 17, 0)), "END:VEVENT",
+      "BEGIN:VEVENT", "SUMMARY:Interviews", "DTSTART:" + stamp(at(5, 10, 30)), "DTEND:" + stamp(at(5, 16, 15)), "END:VEVENT",
+      "BEGIN:VEVENT", "SUMMARY:Offsite", "DTSTART:" + stamp(at(6, 9, 0)), "DTEND:" + stamp(at(6, 17, 30)), "END:VEVENT",
+      "BEGIN:VEVENT", "SUMMARY:Focus block", "DTSTART:" + stamp(at(7, 9, 0)), "DTEND:" + stamp(at(7, 12, 0)), "TRANSP:TRANSPARENT", "END:VEVENT",
       "END:VCALENDAR"
     ].join("\r\n") + "\r\n" + raw   // keep real feeds (holidays) alongside
     now = Date.now()

@@ -10,6 +10,9 @@ Item {
   property color color: "white"
   property string fontFamily: Style.font.family
   property bool available: true
+  // Drawn as switched on (the settings cog while its panel is open).
+  property bool held: false
+  readonly property bool hovered: mouse.containsMouse
 
   signal clicked()
 
@@ -22,7 +25,8 @@ Item {
   Rectangle {
     anchors.fill: parent
     radius: width / 2
-    color: Util.alpha(button.color, !button.available ? 0 : (mouse.pressed ? 0.2 : (mouse.containsMouse ? 0.1 : 0)))
+    color: Util.alpha(button.color, !button.available ? 0
+      : (mouse.pressed ? 0.24 : (button.held ? 0.18 : (mouse.containsMouse ? 0.1 : 0))))
 
     Behavior on color { ColorAnimation { duration: 140 } }
   }

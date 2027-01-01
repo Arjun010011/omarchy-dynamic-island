@@ -61,7 +61,8 @@ Item {
   Column {
     anchors.right: parent.right
     anchors.rightMargin: view.pad
-    y: island.s(20)
+    // Below the settings cog, which has the corner.
+    y: island.s(40)
     spacing: island.s(2)
     visible: island.hasBattery
 
